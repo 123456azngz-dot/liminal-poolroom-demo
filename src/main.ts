@@ -6,6 +6,7 @@ import { createAmbientAudio } from './audio/ambient';
 
 interface PoolroomDebugState {
   started: boolean;
+  modelReady: boolean;
   x: number;
   y: number;
   z: number;
@@ -49,7 +50,7 @@ const lookZone = getRequiredElement<HTMLElement>('look-zone');
 const reticle = getRequiredElement<HTMLElement>('reticle');
 const desktopHint = getRequiredElement<HTMLElement>('desktop-hint');
 
-// ============ 1. 初始化渲染器（像素比上限 2，兼顾清晰度与手机 60fps） ============
+// ============ 1. 初始化渲染器（像素比上限 2，ACES 电影级色调映射复刻 Blender 光影层次） ============
 const renderer = new THREE.WebGLRenderer({
   canvas,
   antialias: true,
@@ -58,9 +59,12 @@ const renderer = new THREE.WebGLRenderer({
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.14;
+renderer.toneMappingExposure = 1.02;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
-const camera = new THREE.PerspectiveCamera(65, 1, 0.08, 70);
+// 远裁剪面扩展至 260m，完整呈现 230m 无尽顶灯矩阵与圆拱长廊消隐透视
+const camera = new THREE.PerspectiveCamera(68, 1, 0.08, 260);
 
 const updateViewportSize = (): void => {
   const w = window.innerWidth;
@@ -68,25 +72,35 @@ const updateViewportSize = (): void => {
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.setSize(w, h, false);
   camera.aspect = w / Math.max(h, 1);
-  // 竖屏适当加宽纵向视野，确保能同时看清近处瓷砖、浅水与两侧立柱
-  camera.fov = h > w ? 68 : 60;
+  // 竖屏采用广角建筑透视 (74°)，单画面同时容纳左侧高耸圆拱、无尽顶灯与右侧斜切窄桥水面
+  camera.fov = h > w ? 74 : 64;
   camera.updateProjectionMatrix();
 };
 
 updateViewportSize();
 
-// ============ 2. 初始化泳池场景、音频与第一人称控制器 ============
-const poolroom = createPoolroomScene();
+// ============ 2. 初始化 Blender 三维泳池厅场景、音频与第一人称控制器 ============
+const poolroom = createPoolroomScene(renderer);
 const audio = createAmbientAudio();
 
 let started = false;
+let modelReady = false;
 let rippleCount = 0;
 let stepCount = 0;
 let waterStepCount = 0;
 
+poolroom.ready
+  .then(() => {
+    modelReady = true;
+    zoneIndicator.dataset.modelReady = 'true';
+  })
+  .catch(() => {
+    zoneIndicator.dataset.modelReady = 'error';
+  });
+
 const syncZoneUI = (inWater: boolean): void => {
   zoneIndicator.classList.toggle('in-water', inWater);
-  zoneLabel.textContent = inWater ? '浅水区 · 涉水减速' : '干瓷砖走道';
+  zoneLabel.textContent = inWater ? '浅水区 · 涉水减速' : '白瓷砖长廊';
 };
 
 const syncAutoRoamUI = (enabled: boolean): void => {
@@ -109,6 +123,9 @@ const controller = createFirstPersonController({
   joystickKnob,
   lookZone,
   spawnPoint: poolroom.spawnPoint,
+  initialYaw: poolroom.spawnYaw,
+  initialPitch: poolroom.spawnPitch,
+  autoRoamWaypoints: poolroom.autoRoamWaypoints,
   colliders: poolroom.colliders,
   bounds: poolroom.bounds,
   getFloorSample: poolroom.getFloorSample,
@@ -142,7 +159,7 @@ btnStart.addEventListener('click', () => {
   startOverlay.classList.add('fading');
   window.setTimeout(() => {
     startOverlay.classList.add('hidden');
-  }, 450);
+  }, 420);
 
   hud.classList.remove('hidden');
   touchLayer.classList.remove('hidden');
@@ -180,10 +197,10 @@ const animate = (now: number): void => {
 
   const snap = controller.update(dt);
 
-  // 未点击开始前，背景镜头保持极轻微的静止呼吸感
+  // 未点击开始前，背景镜头呈现极轻微呼吸感
   if (!started) {
-    camera.position.y = poolroom.spawnPoint.y + 1.6 + Math.sin(elapsed * 0.7) * 0.015;
-    camera.rotation.y = Math.sin(elapsed * 0.22) * 0.035;
+    camera.position.y = poolroom.spawnPoint.y + 1.6 + Math.sin(elapsed * 0.65) * 0.015;
+    camera.rotation.y = poolroom.spawnYaw + Math.sin(elapsed * 0.2) * 0.03;
   }
 
   poolroom.update(elapsed, dt, renderer, camera);
@@ -197,6 +214,7 @@ const animate = (now: number): void => {
 
   window.__POOLROOM_STATE__ = {
     started,
+    modelReady,
     x: Number(snap.x.toFixed(3)),
     y: Number(snap.y.toFixed(3)),
     z: Number(snap.z.toFixed(3)),

@@ -9,6 +9,9 @@ export interface FirstPersonConfig {
   joystickKnob: HTMLElement;
   lookZone: HTMLElement;
   spawnPoint: THREE.Vector3;
+  initialYaw?: number;
+  initialPitch?: number;
+  autoRoamWaypoints?: Array<[number, number]>;
   colliders: AABBCollider[];
   bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
   getFloorSample: (x: number, z: number) => FloorSample;
@@ -39,13 +42,20 @@ export interface FirstPersonController {
 }
 
 const EYE_HEIGHT = 1.6;
-const PLAYER_RADIUS = 0.42;
-const DRY_SPEED = 1.55;
-const WATER_SPEED = 0.85;
-const AUTO_DRY_SPEED = 0.96;
-const AUTO_WATER_SPEED = 0.64;
-const MAX_PITCH = THREE.MathUtils.degToRad(72);
+const PLAYER_RADIUS = 0.38;
+const DRY_SPEED = 2.15;
+const WATER_SPEED = 1.18;
+const AUTO_DRY_SPEED = 1.52;
+const AUTO_WATER_SPEED = 0.94;
+const MAX_PITCH = THREE.MathUtils.degToRad(74);
 const JOYSTICK_MAX_RADIUS = 38;
+
+function normalizeAngleDiff(angle: number): number {
+  let a = angle;
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
 
 export function createFirstPersonController(
   config: FirstPersonConfig
@@ -66,6 +76,8 @@ export function createFirstPersonController(
     onAutoRoamChange,
   } = config;
 
+  const waypoints = config.autoRoamWaypoints ?? [];
+
   camera.rotation.order = 'YXZ';
 
   let enabled = false;
@@ -76,9 +88,8 @@ export function createFirstPersonController(
   let inWater = getFloorSample(posX, posZ).inWater;
   let currentSpeed = 0;
 
-  // 初始朝向：正对北方泳池大厅（-Z），略微俯视能同时看见白砖、水面与立柱倒影
-  let yaw = 0;
-  let pitch = -0.07;
+  let yaw = config.initialYaw ?? -0.24;
+  let pitch = config.initialPitch ?? -0.02;
 
   // 头部晃动与步态相位
   let bobPhase = 0;
@@ -86,10 +97,14 @@ export function createFirstPersonController(
   let prevSin = 0;
   let wakeDistAccum = 0;
 
+  // 自动漫游航点索引
+  let waypointIdx = 0;
+  let autoSteerBias = 0;
+
   // 键盘输入状态
   const keys = new Set<string>();
 
-  // 桌面鼠标拖拽（未进入指针锁定时也可直接拖动旋转视角）
+  // 桌面鼠标拖拽
   let mouseDragging = false;
   let lastMouseX = 0;
   let lastMouseY = 0;
@@ -105,10 +120,6 @@ export function createFirstPersonController(
   let lookPointerId: number | null = null;
   let lastLookX = 0;
   let lastLookY = 0;
-
-  // 自动漫游平滑转向计时
-  let autoSteerBias = 0;
-  let autoTime = 0;
 
   const updateCameraTransform = (): void => {
     const bobY = Math.sin(bobPhase) * (inWater ? 0.022 : 0.032) * bobBlend;
@@ -137,9 +148,35 @@ export function createFirstPersonController(
     joystickKnob.style.transform = 'translate3d(0px, 0px, 0px)';
   };
 
+  const pickBestWaypoint = (): void => {
+    if (waypoints.length === 0) return;
+    let bestIdx = 0;
+    let bestScore = Infinity;
+    const fwdX = -Math.sin(yaw);
+    const fwdZ = -Math.cos(yaw);
+
+    for (let i = 0; i < waypoints.length; i++) {
+      const dx = waypoints[i][0] - posX;
+      const dz = waypoints[i][1] - posZ;
+      const dist = Math.hypot(dx, dz);
+      if (dist < 1.2) continue;
+      const dot = (dx * fwdX + dz * fwdZ) / dist;
+      // 优先选择前方且距离适中的漫游节点
+      const score = dist * (dot > 0.15 ? 0.75 : 1.45);
+      if (score < bestScore) {
+        bestScore = score;
+        bestIdx = i;
+      }
+    }
+    waypointIdx = bestIdx;
+  };
+
   const setAutoRoam = (next: boolean): void => {
     if (autoRoam === next) return;
     autoRoam = next;
+    if (autoRoam) {
+      pickBestWaypoint();
+    }
     onAutoRoamChange?.(autoRoam);
   };
 
@@ -158,7 +195,7 @@ export function createFirstPersonController(
     }
   };
 
-  // ---------- 碰撞检测（圆形玩家 vs AABB 立柱与大厅墙体） ----------
+  // ---------- 碰撞检测（圆形玩家 vs Blender AABB 碰撞体） ----------
   const isBlocked = (x: number, z: number, radius = PLAYER_RADIUS): boolean => {
     if (x < bounds.minX || x > bounds.maxX || z < bounds.minZ || z > bounds.maxZ) {
       return true;
@@ -180,7 +217,7 @@ export function createFirstPersonController(
     let rx = THREE.MathUtils.clamp(x, bounds.minX, bounds.maxX);
     let rz = THREE.MathUtils.clamp(z, bounds.minZ, bounds.maxZ);
 
-    for (let pass = 0; pass < 2; pass++) {
+    for (let pass = 0; pass < 3; pass++) {
       for (let i = 0; i < colliders.length; i++) {
         const c = colliders[i];
         const closestX = Math.max(c.minX, Math.min(rx, c.maxX));
@@ -196,7 +233,6 @@ export function createFirstPersonController(
             rx += (dx / dist) * push;
             rz += (dz / dist) * push;
           } else {
-            // 极端情况：圆心在盒内，沿最近边推出
             const leftPen = rx - c.minX;
             const rightPen = c.maxX - rx;
             const topPen = rz - c.minZ;
@@ -247,7 +283,6 @@ export function createFirstPersonController(
 
   const onCanvasClick = (): void => {
     if (!enabled) return;
-    // 桌面鼠标点击画布尝试请求 Pointer Lock（触屏设备忽略）
     if (
       window.matchMedia('(pointer: fine)').matches &&
       document.pointerLockElement !== canvas &&
@@ -256,7 +291,7 @@ export function createFirstPersonController(
       try {
         canvas.requestPointerLock();
       } catch {
-        // 某些嵌入环境不支持指针锁定，静默降级为拖动转视角
+        // 降级为拖拽旋转视角
       }
     }
   };
@@ -285,7 +320,7 @@ export function createFirstPersonController(
     mouseDragging = false;
   };
 
-  // 左侧虚拟摇杆（Pointer Events：兼容触屏多指与移动视口鼠标拖拽测试）
+  // 左侧虚拟摇杆
   const onJoystickDown = (e: PointerEvent): void => {
     if (!enabled || joyPointerId !== null) return;
     e.preventDefault();
@@ -293,7 +328,7 @@ export function createFirstPersonController(
     try {
       joystickZone.setPointerCapture(e.pointerId);
     } catch {
-      // 忽略不支持捕获的情况
+      // 忽略
     }
     const rect = joystickBase.getBoundingClientRect();
     joyOriginX = rect.left + rect.width * 0.5;
@@ -336,7 +371,7 @@ export function createFirstPersonController(
     resetJoystick();
   };
 
-  // 右侧滑动转视角区域
+  // 右侧滑动转视角
   const onLookDown = (e: PointerEvent): void => {
     if (!enabled || lookPointerId !== null) return;
     e.preventDefault();
@@ -396,7 +431,6 @@ export function createFirstPersonController(
       if (keys.has('KeyD') || keys.has('ArrowRight')) moveRight += 1;
       if (keys.has('KeyA') || keys.has('ArrowLeft')) moveRight -= 1;
 
-      // 叠加虚拟摇杆输入（向上推 joyY < 0 对应前进）
       if (Math.abs(joyX) > 0.001 || Math.abs(joyY) > 0.001) {
         moveRight += joyX;
         moveForward += -joyY;
@@ -408,48 +442,62 @@ export function createFirstPersonController(
         moveRight /= manualLen;
       }
 
-      // 自动漫游：缓慢向前探索，并自动探测前方障碍平滑微调方向
+      // 自动漫游：沿精心编排的景观路线（圆拱廊 -> 台阶入水 -> 穿过巨型斜撑涉水门洞 -> 圣殿天井）平滑巡礼
       if (autoRoam && manualLen < 0.05) {
-        autoTime += safeDt;
-        const probeDist = 2.1;
-        const fwdX = -Math.sin(yaw);
-        const fwdZ = -Math.cos(yaw);
-        const blockedAhead = isBlocked(
-          posX + fwdX * probeDist,
-          posZ + fwdZ * probeDist,
-          PLAYER_RADIUS + 0.35
-        );
+        let moveYaw = yaw;
 
-        if (blockedAhead) {
-          // 检测左右两侧哪边更开阔，平滑转向
-          const leftYaw = yaw + 0.55;
-          const rightYaw = yaw - 0.55;
-          const leftBlocked = isBlocked(
-            posX - Math.sin(leftYaw) * probeDist,
-            posZ - Math.cos(leftYaw) * probeDist,
-            PLAYER_RADIUS + 0.25
-          );
-          const rightBlocked = isBlocked(
-            posX - Math.sin(rightYaw) * probeDist,
-            posZ - Math.cos(rightYaw) * probeDist,
-            PLAYER_RADIUS + 0.25
-          );
-          if (!leftBlocked && rightBlocked) autoSteerBias = 1;
-          else if (!rightBlocked && leftBlocked) autoSteerBias = -1;
-          else if (autoSteerBias === 0) autoSteerBias = 1;
+        if (waypoints.length > 0) {
+          const target = waypoints[waypointIdx];
+          const dx = target[0] - posX;
+          const dz = target[1] - posZ;
+          const dist = Math.hypot(dx, dz);
 
-          yaw += autoSteerBias * 0.72 * safeDt;
+          if (dist < 1.35) {
+            waypointIdx = (waypointIdx + 1) % waypoints.length;
+          }
+
+          const desiredYaw = Math.atan2(-dx, -dz);
+          moveYaw = desiredYaw;
+
+          // 当用户未用手指滑动视角时，镜头优雅缓慢地朝漫游方向对齐
+          if (lookPointerId === null && !mouseDragging) {
+            const diff = normalizeAngleDiff(desiredYaw - yaw);
+            yaw += THREE.MathUtils.clamp(diff, -0.95 * safeDt, 0.95 * safeDt);
+            pitch = THREE.MathUtils.lerp(pitch, -0.02, safeDt * 0.85);
+          }
+        }
+
+        // 前方障碍微调保护
+        const probeDist = 1.65;
+        const pX = -Math.sin(moveYaw);
+        const pZ = -Math.cos(moveYaw);
+        if (isBlocked(posX + pX * probeDist, posZ + pZ * probeDist, PLAYER_RADIUS + 0.18)) {
+          if (autoSteerBias === 0) {
+            const leftFree = !isBlocked(
+              posX - Math.sin(moveYaw + 0.6) * probeDist,
+              posZ - Math.cos(moveYaw + 0.6) * probeDist,
+              PLAYER_RADIUS + 0.15
+            );
+            autoSteerBias = leftFree ? 1 : -1;
+          }
+          moveYaw += autoSteerBias * 0.65;
+          if (lookPointerId === null && !mouseDragging) {
+            yaw += autoSteerBias * 0.65 * safeDt;
+          }
         } else {
           autoSteerBias = 0;
-          // 极其轻微的梦核漫游蜿蜒感
-          yaw += Math.sin(autoTime * 0.28) * 0.055 * safeDt;
         }
 
-        // 平缓将俯仰角拉回自然微俯视线（仅当未手动滑动视角时）
-        if (lookPointerId === null && !mouseDragging) {
-          pitch = THREE.MathUtils.lerp(pitch, -0.06, safeDt * 0.8);
-        }
-        moveForward = 1;
+        // 将世界空间漫游方向投影到当前相机局部坐标系，使用户边漫游也可自由环顾四周
+        const worldDirX = -Math.sin(moveYaw);
+        const worldDirZ = -Math.cos(moveYaw);
+        const camFwdX = -Math.sin(yaw);
+        const camFwdZ = -Math.cos(yaw);
+        const camRightX = Math.cos(yaw);
+        const camRightZ = -Math.sin(yaw);
+
+        moveForward = worldDirX * camFwdX + worldDirZ * camFwdZ;
+        moveRight = worldDirX * camRightX + worldDirZ * camRightZ;
       }
     }
 
@@ -463,9 +511,12 @@ export function createFirstPersonController(
         : DRY_SPEED;
 
     const targetSpeed = inputMag * maxSpeed;
-    // 涉水时起步与惯性略沉重，更有踩水阻力感
     const accelRate = inWater ? 4.8 : 8.5;
-    currentSpeed = THREE.MathUtils.lerp(currentSpeed, targetSpeed, 1 - Math.exp(-accelRate * safeDt));
+    currentSpeed = THREE.MathUtils.lerp(
+      currentSpeed,
+      targetSpeed,
+      1 - Math.exp(-accelRate * safeDt)
+    );
 
     const prevX = posX;
     const prevZ = posZ;
@@ -494,7 +545,7 @@ export function createFirstPersonController(
     currentFloorY = THREE.MathUtils.lerp(
       currentFloorY,
       sample.floorY,
-      1 - Math.exp(-9.0 * safeDt)
+      1 - Math.exp(-10.0 * safeDt)
     );
 
     const wasInWater = inWater;
@@ -502,35 +553,31 @@ export function createFirstPersonController(
     if (inWater !== wasInWater) {
       onWaterChange?.(inWater);
       if (inWater) {
-        // 刚踏入水面立刻产生一圈明显涟漪与踩水声
-        onRipple(posX, posZ, 1.15);
+        onRipple(posX, posZ, 1.2);
         onStep(true, posX, posZ);
         wakeDistAccum = 0;
       }
     }
 
-    // 轻微步态头部晃动 + 步伐同步（脚步声 & 水面涟漪）
     if (movedDist > 0.0008) {
       bobBlend = THREE.MathUtils.lerp(bobBlend, 1, 1 - Math.exp(-8 * safeDt));
-      const strideRate = inWater ? 3.5 : 3.2;
+      const strideRate = inWater ? 3.2 : 2.8;
       bobPhase += movedDist * strideRate;
 
       const curSin = Math.sin(bobPhase);
-      // 每次波谷触发一次脚步（节奏稳定自然）
       if (prevSin >= -0.65 && curSin < -0.65) {
         onStep(inWater, posX, posZ);
         if (inWater) {
-          onRipple(posX, posZ, 1.0);
+          onRipple(posX, posZ, 1.05);
         }
       }
       prevSin = curSin;
 
-      // 在浅水中移动时，每隔一小段距离补充细密拖尾涟漪
       if (inWater) {
         wakeDistAccum += movedDist;
-        if (wakeDistAccum >= 0.45) {
+        if (wakeDistAccum >= 0.48) {
           wakeDistAccum = 0;
-          onRipple(posX, posZ, 0.72);
+          onRipple(posX, posZ, 0.78);
         }
       }
     } else {

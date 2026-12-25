@@ -4,6 +4,7 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
+    "model": "blender --background --python scripts/build_poolroom.py",
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview"

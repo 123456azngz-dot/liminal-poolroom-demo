@@ -1,14 +1,14 @@
 :root {
-  --bg-deep: #061113;
-  --surface-glass: rgba(8, 22, 25, 0.72);
-  --surface-glass-strong: rgba(7, 19, 22, 0.84);
-  --border-subtle: rgba(208, 236, 234, 0.16);
-  --border-active: rgba(122, 218, 210, 0.62);
-  --text-primary: #eaf5f4;
-  --text-secondary: rgba(214, 234, 233, 0.76);
-  --text-muted: rgba(186, 214, 212, 0.56);
-  --accent-aqua: #6dd4cc;
-  --accent-aqua-soft: rgba(109, 212, 204, 0.18);
+  --bg-deep: #d7e3e9;
+  --surface-glass: rgba(11, 28, 34, 0.72);
+  --surface-glass-strong: rgba(10, 25, 31, 0.84);
+  --border-subtle: rgba(255, 255, 255, 0.28);
+  --border-active: rgba(126, 228, 222, 0.78);
+  --text-primary: #f4fafb;
+  --text-secondary: rgba(232, 245, 247, 0.86);
+  --text-muted: rgba(214, 234, 238, 0.72);
+  --accent-aqua: #7ce0d8;
+  --accent-aqua-soft: rgba(24, 92, 98, 0.78);
   --font-sans: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC",
     system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
 }
